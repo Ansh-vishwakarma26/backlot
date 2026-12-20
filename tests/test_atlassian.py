@@ -7689,6 +7689,30 @@ def test_confluence_ancestors_carry_the_member_an_expand_item_names_past_them(tm
             f"content/{cid}?expand=ancestors.bogus.ancestors",
         ):
             got[url], want[url] = get(url), refused
+        # Nested pages are checked by name; see _expands_nested_page_ancestors_twice.
+        for url in answers:
+            for member in ("space.homepage", "version.content", "history.lastUpdated.content"):
+                for ending in (
+                    "ancestors.ancestors",
+                    "ancestors.version.ancestors",
+                    "ancestors.ancestors.version",
+                ):
+                    case = f"{url}{member}.{ending}"
+                    got[case], want[case] = get(case), refused
+                for ending in ("ancestors", "ancestors.version"):
+                    case = f"{url}{member}.{ending}"
+                    got[case], want[case] = get(case)[0], 200
+        for member in ("space.homepage", "version.content"):
+            case = f"content/{pid}?expand={member}.ancestors.ancestors"
+            got[case], want[case] = get(case), refused
+        case = f"content/{pid}?expand=children.page.ancestors.ancestors"
+        got[case], want[case] = get(case), refused
+        for url in (
+            f"content/{cid}?expand=children.page.ancestors.ancestors",
+            f"content/{cid}?expand=version.ancestors.ancestors",
+            f"content/{cid}?expand=bogus.ancestors.ancestors",
+        ):
+            got[url], want[url] = get(url)[0], 200
         assert got == want
 
 

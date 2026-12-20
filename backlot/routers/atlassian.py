@@ -5942,6 +5942,26 @@ def _restriction_expansions(request: Request) -> dict[str, list[list[str]]] | No
     return _restriction_items(items)
 
 
+_NESTED_CONFLUENCE_PAGE_MEMBERS = (
+    ("version", "content"),
+    ("history", "lastUpdated", "content"),
+    ("space", "homepage"),
+)
+
+
+def _expands_nested_page_ancestors_twice(items: list[str]) -> bool:
+    """Confluence Cloud refused a second `ancestors` after one of these nested pages on
+    2026-12-16, even with `version` between the two and even on a home page without a parent.
+    These members do not need to be served to refuse the expansion by name."""
+    for item in items:
+        parts = tuple(item.split("."))
+        for prefix in _NESTED_CONFLUENCE_PAGE_MEMBERS:
+            n = len(prefix)
+            if parts[: n + 1] == (*prefix, "ancestors") and "ancestors" in parts[n + 1 :]:
+                return True
+    return False
+
+
 def _expands_content_in_restrictions(items: list[str]) -> bool:
     """Whether one of ``items``, the `expand` items of a page, names `content` at any depth after
     the page's `restrictions`, or after the `restrictions` of a page nested under `version.content`,
@@ -5964,16 +5984,11 @@ def _expands_content_in_restrictions(items: list[str]) -> bool:
     `space.homepage` answered that 400 in all five answers on two pages with a parent, and on a page
     with no parent too. A content read here serves none of those three members, so the items are
     refused by name."""
-    prefixes: list[tuple[str, ...]] = [
-        ("version", "content"),
-        ("history", "lastUpdated", "content"),
-        ("space", "homepage"),
-    ]
     for item in items:
         parts = item.split(".")
         if parts[0] == "restrictions" and "content" in parts[1:]:
             return True
-        for prefix in prefixes:
+        for prefix in _NESTED_CONFLUENCE_PAGE_MEMBERS:
             n = len(prefix)
             if tuple(parts[:n]) == prefix and len(parts) > n + 1 and parts[n] == "restrictions":
                 if "content" in parts[n + 1 :]:
@@ -6291,9 +6306,12 @@ def _confluence_page(
         for term in (expand or "").split(",")
         if term.startswith("ancestors.")
     ]
-    if any("ancestors" in item.split(".") for item in past_ancestors):
+    items = (expand or "").split(",")
+    if any("ancestors" in item.split(".") for item in past_ancestors) or (
+        _expands_nested_page_ancestors_twice(items)
+    ):
         raise errors_atlassian.cannot_recursively_expand("ancestors")
-    if _expands_content_in_restrictions((expand or "").split(",")):
+    if _expands_content_in_restrictions(items):
         raise errors_atlassian.cannot_recursively_expand()
     # The three members a content read serves beside the nine below, as `expand` names them.
     extra = {
