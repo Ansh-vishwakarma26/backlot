@@ -2896,7 +2896,7 @@ _CHALLENGED = f'{_CHALLENGE}, error="invalid_token"'  # one that names a token t
 # and the status of the same request sent on its own, then a 302's `Location` below the server's
 # base URL, a 401's `WWW-Authenticate`, the message of a 400 a token in the query answers, or a
 # 501's body. The status on its own is ``None`` where real's is one Backlot does not give: the
-# export with an empty `alt=` (400), the id holding a `%` no two hex digits follow (503), the two
+# id holding a `%` no two hex digits follow (503), the two
 # downloads with `callback=a%20b` (503), the export with that `callback` beside `$.xgafv=9` (400)
 # and the media read with `access_token=nope` (Google's automated-queries page). It is ``None``
 # too on every row whose batch URI names a token, which the request on its own does not carry. `{t}`
@@ -2913,7 +2913,8 @@ _BATCH_ROWS = [
     (_DRIVE_BATCH, ("GET", "/drive/v3/files/{nope}/export?mimeType=text/plain", None, None), 302, 404, "download/drive/v3/files/{nope}/export?mimeType=text/plain&quotaUser=7"),
     (_DRIVE_BATCH, ("GET", "/drive/v3/files/{sheet}/export?mimeType=text/csv", None, _MIA), 302, 404, "download/drive/v3/files/{sheet}/export?mimeType=text/csv&quotaUser=7"),
     (_DRIVE_BATCH, ("GET", "/drive/v3/files/{doc}/export?mimeType=text/plain&alt=media", None, None), 302, 200, "download/drive/v3/files/{doc}/export?mimeType=text/plain&alt=media&quotaUser=7"),
-    (_DRIVE_BATCH, ("GET", "/drive/v3/files/{doc}/export?mimeType=text/plain&alt=", None, None), 302, None, "download/drive/v3/files/{doc}/export?mimeType=text/plain&alt=&quotaUser=7"),
+    (_DRIVE_BATCH, ("GET", "/drive/v3/files/{doc}/export?mimeType=text/plain&alt=", None, None), 302, 400, "download/drive/v3/files/{doc}/export?mimeType=text/plain&alt=&quotaUser=7"),
+    (_DRIVE_BATCH, ("GET", "/drive/v3/files/{doc}/export?mimeType=text/plain&alt=json", None, None), 403, 403, None),
     (_DRIVE_BATCH, ("GET", "/drive/v3/files/{pdf}?alt=media", None, None), 302, 200, "download/drive/v3/files/{pdf}?alt=media&quotaUser=7"),
     # a trailing slash is routed past but kept in the `Location`
     (_DRIVE_BATCH, ("GET", "/drive/v3/files/{pdf}//?alt=media", None, None), 302, 200, "download/drive/v3/files/{pdf}//?alt=media&quotaUser=7"),
@@ -4610,6 +4611,16 @@ _PERMISSIONS_VIEW_400 = (
 # fmt: off
 _DRIVE_CHECK_ROWS = [
     # the export and download refusals
+    # The measurement in `drive_files_export`: explicit json (in either case) is
+    # refused ahead of the lookup, an empty alt is not a download, and an absent
+    # mimeType still wins over json. An absent alt or media serves the export.
+    ("/drive/v3/files/{doc}/export", "mimeType=text/plain&alt=json", "admin", (403, "forbidden", "alt", "Export requires alt=media to download the exported content.")),
+    ("/drive/v3/files/{doc}/export", "mimeType=text/plain&alt=JSON", "admin", (403, "forbidden", "alt", "Export requires alt=media to download the exported content.")),
+    ("/drive/v3/files/{nope}/export", "mimeType=text/plain&alt=json", "admin", (403, "forbidden", "alt", "Export requires alt=media to download the exported content.")),
+    ("/drive/v3/files/{doc}/export", "mimeType=text/plain&alt=", "admin", (400, "notDownload", None, "Only media downloads requests can be sent to /download/*. Re-send request to the same path, but without the /download prefix.")),
+    ("/drive/v3/files/{doc}/export", "alt=json", "admin", (400, "required", "mimeType", None)),
+    ("/drive/v3/files/{doc}/export", "mimeType=text/plain", "admin", _SERVED),
+    ("/drive/v3/files/{doc}/export", "mimeType=text/plain&alt=media", "admin", _SERVED),
     ("/drive/v3/files/{pdf}/export", "mimeType=text/plain", "admin", (403, "fileNotExportable", None, None)),
     # the empty value is present, so in the order `drive_files_export` records it meets the 403
     ("/drive/v3/files/{pdf}/export", "mimeType=", "admin", (403, "fileNotExportable", None, None)),
@@ -4617,6 +4628,15 @@ _DRIVE_CHECK_ROWS = [
     # does not exist
     ("/drive/v3/files/{folder}/export", "mimeType=text/plain", "admin", (403, "fileNotExportable", None, "Export only supports Docs Editors files.")),
     ("/drive/v3/files/{doc}", "alt=media", "admin", (403, "fileNotDownloadable", "alt", None)),
+    # Drive's download transport from the same files.export/files.get measurement.
+    ("/download/drive/v3/files/{doc}/export", "mimeType=text/plain", "admin", _SERVED),
+    ("/download/drive/v3/files/{nope}/export", "mimeType=text/plain", "admin", (404, "notFound", "fileId", "File not found: nosuchfile000.")),
+    ("/download/drive/v3/files/{pdf}", "alt=media", "admin", _SERVED),
+    ("/download/drive/v3/files/{pdf}", "", "admin", (400, "notDownload", None, None)),
+    ("/download/drive/v3/files/{pdf}", "alt=json", "admin", (400, "notDownload", None, None)),
+    ("/download/drive/v3/files/{doc}/export", "mimeType=text/plain&alt=json", "admin", (400, "notDownload", None, None)),
+    ("/download/drive/v3/files/{hidden}/export", "mimeType=text/csv", "admin", _SERVED),
+    ("/download/drive/v3/files/{hidden}/export", "mimeType=text/csv", "mia", (404, "notFound", "fileId", None)),
     # a download reads no `fields` mask
     ("/drive/v3/files/{doc}", "alt=media&fields=id%2C", "admin", (403, "fileNotDownloadable", "alt", None)),
     ("/drive/v3/files/{pdf}", "alt=media&fields=id%2C", "admin", _SERVED),
@@ -4869,6 +4889,32 @@ def test_drive_answers_every_other_check_with_reals_status_and_reason(
         row[:2]: _drive_check(client, admin_h, drive_check_ids, *row[:2], row[3]) for row in rows
     }
     assert answers == {row[:2]: row[3] for row in rows}
+
+
+def test_drive_download_transport_serves_the_same_bytes(client, admin_h, drive_check_ids):
+    """The files.get and files.export aliases are the targets of the batch's Location.
+
+    The status and reason table records the vendor measurement; a redirect must also
+    reach the file bytes, with the same Content-Type as the ordinary media read.
+    """
+    paths = (
+        "/drive/v3/files/{doc}/export?mimeType=text/plain",
+        "/drive/v3/files/{pdf}?alt=media",
+    )
+    results = []
+    for path in paths:
+        target = path.format(**drive_check_ids)
+        canonical = client.get(target, headers=admin_h)
+        alias = client.get(f"/download{target}", headers=admin_h)
+        results.append(
+            (
+                canonical.status_code,
+                alias.status_code,
+                alias.content == canonical.content,
+                alias.headers["content-type"] == canonical.headers["content-type"],
+            )
+        )
+    assert results == [(200, 200, True, True)] * len(paths)
 
 
 def test_reads_of_a_folder_the_caller_cannot_see(tmp_path):

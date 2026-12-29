@@ -71,6 +71,7 @@ DRIVE, GMAIL, EDITOR = "drive", "gmail", "editor"
 # condition.
 _PREFIX_FAMILY = (
     ("/drive/v3", DRIVE),
+    ("/download/drive/v3", DRIVE),
     ("/drive/v2", DRIVE),
     ("/gmail/v1", GMAIL),
     ("/docs/v1", EDITOR),
@@ -255,6 +256,26 @@ def not_found_entity() -> GoogleError:
 
 def not_exportable() -> GoogleError:
     return GoogleError(403, "Export only supports Docs Editors files.", reason="fileNotExportable")
+
+
+def export_requires_media() -> GoogleError:
+    """Drive files.export refuses explicit `alt=json` (`routers.google.drive_files_export`)."""
+    return GoogleError(
+        403,
+        "Export requires alt=media to download the exported content.",
+        reason="forbidden",
+        location="alt",
+    )
+
+
+def not_download() -> GoogleError:
+    """A non-media request on Drive's download transport (`routers.google.drive_files_export`)."""
+    return GoogleError(
+        400,
+        "Only media downloads requests can be sent to /download/*. "
+        "Re-send request to the same path, but without the /download prefix.",
+        reason="notDownload",
+    )
 
 
 def not_downloadable() -> GoogleError:

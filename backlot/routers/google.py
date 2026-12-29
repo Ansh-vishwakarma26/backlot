@@ -6860,6 +6860,9 @@ async def drive_files_list(request: Request):
     return JSONResponse(body)
 
 
+# The download transport aliases the existing method rather than publishing another
+# discovery operation. Its refusal for a metadata read is measured in drive_files_export.
+@router.get("/download/drive/v3/files/{file_id}", include_in_schema=False)
 @router.get("/drive/v3/files/{file_id}", openapi_extra={"parameters": _P_DRIVE_ALT})
 async def drive_files_get(file_id: str, request: Request):
     if _drive_batch_download(request):
@@ -6877,6 +6880,8 @@ async def drive_files_get(file_id: str, request: Request):
         gerr.refuse_download(request)
     else:
         caller = _require(request)
+    if _drive_download_path(request) and not download:
+        raise gerr.not_download()
     _drive_typed(request, "acknowledgeAbuse", "supportsAllDrives", "supportsTeamDrives")
     if download:
         caller = _require(request, download=True)
@@ -6924,6 +6929,7 @@ async def drive_files_get(file_id: str, request: Request):
     )
 
 
+@router.get("/download/drive/v3/files/{file_id}/export", include_in_schema=False)
 @router.get("/drive/v3/files/{file_id}/export", openapi_extra={"parameters": _P_DRIVE_EXPORT})
 async def drive_files_export(file_id: str, request: Request):
     """Measured 2026-09-23, the refusals come in this order: an absent `mimeType` ahead of the file
@@ -6960,6 +6966,19 @@ async def drive_files_export(file_id: str, request: Request):
     if download:
         caller = _require(request, download=True)
     _refuse_an_undecodable_path(request)
+    # Measured 2026-10-04 on Drive files.export and files.get: the download transport
+    # serves the same export or bytes, but refuses metadata reads (`notDownload`). On
+    # the ordinary export path explicit json is refused before the lookup, after the
+    # missing mimeType check; an explicit empty alt is notDownload. The absent alt and
+    # media still export. The batch redirect above wins for an empty value.
+    alt = gerr.first_repeat(request.query_params, "alt")
+    if alt is not None:
+        if alt.casefold() == "json":
+            if _drive_download_path(request):
+                raise gerr.not_download()
+            raise gerr.export_requires_media()
+        if alt == "":
+            raise gerr.not_download()
     ids = auth.visible_ids(request, caller)
     row = store.gdrive_by_id(conn, file_id, visible_ids=ids)
     if row is None:
@@ -8251,10 +8270,19 @@ def _drive_download_request(request: Request) -> bool:
     return _drive_download(request.scope.get("endpoint"), request.query_params)
 
 
+def _drive_download_path(request: Request) -> bool:
+    """The transport a batch redirect names, rather than a new discovery operation."""
+    return request.scope["path"].startswith("/download/drive/v3/")
+
+
 def _drive_batch_download(request: Request) -> bool:
     """Whether this request is a Drive download sent as a part of a batch. Read off the route the
     request matched, so the router's dependency can ask before the route runs."""
-    return _BATCH_OUTER.get() is not None and _drive_download_request(request)
+    return (
+        _BATCH_OUTER.get() is not None
+        and not _drive_download_path(request)
+        and _drive_download_request(request)
+    )
 
 
 _URL_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
