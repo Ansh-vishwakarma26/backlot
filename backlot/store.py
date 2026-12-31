@@ -4168,9 +4168,24 @@ def children(
     sql = f"SELECT * FROM {tbl} WHERE parent_id = ?"
     params: list = [parent_id]
     clause, cparams = _acl_clause(source_type, visible_ids=visible_ids)
-    sql += clause + f" ORDER BY {_order_by(source_type)} LIMIT ? OFFSET ?"
+    order = "created_ts, id" if source_type == "confluence" else _order_by(source_type)
+    sql += clause + f" ORDER BY {order} LIMIT ? OFFSET ?"
     params += cparams + [limit, offset]
     return conn.execute(sql, params).fetchall()
+
+
+def confluence_page_position(conn, row, visible_ids=None) -> int:
+    """Zero-based index among visible sibling pages in creation order, with id as a tie-breaker.
+
+    Confluence's position is not supplied by a corpus. Scope the count to the same caller as
+    child listings so the result does not reveal the existence of unreadable siblings.
+    """
+    clause, cp = _acl_clause("confluence", visible_ids=visible_ids)
+    return conn.execute(
+        "SELECT COUNT(*) FROM confluence_pages WHERE space = ? AND parent_id IS ? "
+        "AND COALESCE(subtype, 'page') = 'page' AND (created_ts, id) < (?, ?)" + clause,
+        [row["space"], row["parent_id"], row["created_ts"], row["id"], *cp],
+    ).fetchone()[0]
 
 
 # --- slack threading ------------------------------------------------------------

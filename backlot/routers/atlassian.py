@@ -5192,8 +5192,8 @@ def _v2_page_row(
     }
     if single:
         links["base"] = f"{_site(request)}/wiki"
-    # Key order measured on Confluence Cloud, 2026-12-28. Only a live doc had a `subtype` there, and
-    # each page a number for `position`, which a corpus does not give.
+    # Key order measured on Confluence Cloud, 2026-12-28. Only a live doc had a `subtype` there.
+    # The position matches the v1 page's extensions.position.
     return {
         "authorId": author_id,
         "parentType": "page" if parent_id is not None else None,
@@ -5209,7 +5209,7 @@ def _v2_page_row(
             "createdAt": synth.rfc3339_millis(updated),
             "ncsStepVersion": None,
         },
-        "position": None,
+        "position": _confluence_position(conn, request, row),
         "id": str(cid),
         "spaceId": str(store.atlassian_container_id(conn, "confluence", row["space"])),
         "body": body,
@@ -6492,6 +6492,7 @@ def _confluence_comment(conn, request: Request, page, comment, expand: str) -> d
     if "container" in named:
         tail = _confluence_expand_tail(expand, "container")
         row["container"] = _confluence_page(conn, request, page, tail)
+    row["macroRenderedOutput"] = {}
     if "body" in named:
         terms = _confluence_expand_tail(expand, "body").split(",")
         body_named = {term.partition(".")[0] for term in terms}
@@ -6502,7 +6503,10 @@ def _confluence_comment(conn, request: Request, page, comment, expand: str) -> d
         }
         unexpanded = [name for name in _CONFLUENCE_BODY_REPRESENTATIONS if name not in body]
         row["body"] = {**body, "_expandable": dict.fromkeys(unexpanded, "")}
-    row["extensions"] = {"location": _CONFLUENCE_COMMENT_LOCATION}
+    row["extensions"] = {
+        "location": _CONFLUENCE_COMMENT_LOCATION,
+        "_expandable": {"resolution": ""},
+    }
     served = row.keys() & {"space", "version", "container", "body"}
     key = synth.confluence_space_key(page["space"])
     listed = _confluence_expandable(cid, f"/rest/api/content/{page['id']}", key, len(served))
@@ -7335,6 +7339,13 @@ def _confluence_expandable(cid, container: str, key: str, served: int) -> dict:
     return {name: links.get(name, "") for name in order}
 
 
+def _confluence_position(conn, request: Request, row) -> int:
+    # A page's position is the same on v1 and v2 reads on Confluence Cloud. A corpus gives
+    # creation times, not positions, so use its visible sibling order for both APIs.
+    ids = auth.visible_ids(request, auth.atlassian_caller(request))
+    return store.confluence_page_position(conn, row, visible_ids=ids)
+
+
 def _confluence_page(
     conn, request: Request, row, expand: str, search: bool = False, single: bool = False
 ) -> dict:
@@ -7936,7 +7947,10 @@ def _confluence_page(
     # 2026-12-13. A search row whose `expand` names anything under `content.` carries
     # `macroRenderedOutput`, empty, before `body` and `metadata`, measured on 2026-11-17 and
     # 2026-11-18.
-    if wanted:
+    if not search and ctype == "page":
+        page["macroRenderedOutput"] = {}
+        page["extensions"] = {"position": _confluence_position(conn, request, row)}
+    if wanted or (not search and ctype == "page"):
         if search:
             page["macroRenderedOutput"] = {}
         for name in (
@@ -7952,6 +7966,7 @@ def _confluence_page(
             "macroRenderedOutput",
             "body",
             "metadata",
+            "extensions",
             "restrictions",
         ):
             if name in page:

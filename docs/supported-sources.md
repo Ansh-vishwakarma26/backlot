@@ -41,7 +41,7 @@ Ordered as the table above, by `source_type`.
 | `content/{id}` | `status` and `version` (`backlot.routers.atlassian.confluence_content_get`): a `version` above the page's current one, `draft` and a `status` holding neither `current` nor `any` are real's 404s, and `historical` with no `version`, a `status` real does not fetch by `version` beside one, and a `version` that is no integer are its 400s. A lower `version` serves the current page |
 | `content/{id}/child/attachment` | always the empty page: a record states no attachment |
 | `content/{id}/child/comment` | `expand=body,version,space,container` |
-| `content/{id}/child/page` | |
+| `content/{id}/child/page` | Rows in creation order, with `extensions.position` matching the zero-based visible sibling index |
 | `content/{id}/label` | |
 | `content/{id}/restriction/byOperation` | |
 | `contentbody/convert/async/{id}` | Invalid ids get the pattern's 400; a valid id naming no task gets 401 anonymously or 403 authenticated |
@@ -50,7 +50,7 @@ Ordered as the table above, by `source_type`.
 | `space` | `spaceKey` (one or more keys, any case; a key naming no space lists nothing), `type` (any case; every space is `global`, so any other value or a repeated `type` lists nothing), `status` (any case; every space is `current`, so `archived` lists nothing, an empty `status` narrows nothing, and any other value or a repeated `status` is a 400), `favourite` (the first value, trimmed, in any case, as `true`, `yes`, `on` or `1` or as `false`, `no`, `off` or `0`; no space is a favourite, so `true` lists nothing, `false` and an empty value narrow nothing, and any other value is a 400), `expand=description,permissions` |
 | `space/{key}` | `expand=description,permissions` |
 | `/atlassian/wiki/api/v2/pages` | `id`, `space-id`, `status`, `title` (whole title, ignoring case), `body-format` (`storage`, `atlas_doc_format` or `markdown`; `view` is a 400), `sort` (validated, ascending `id` order served), `cursor`, `limit` (default 25, max 250) |
-| `/atlassian/wiki/api/v2/pages/{id}` | `body-format`: `storage`, `atlas_doc_format`, `view` or `export_view`, in any case. Without it `body` is `{}`, and so it is for the four real renders and Backlot does not (`anonymous_export_view`, `styled_view`, `editor` and `markdown`). `position` is `null`, as a corpus gives none. A blogpost's id is a 404 here |
+| `/atlassian/wiki/api/v2/pages/{id}` | `body-format`: `storage`, `atlas_doc_format`, `view` or `export_view`, in any case. Without it `body` is `{}`, and so it is for the four real renders and Backlot does not (`anonymous_export_view`, `styled_view`, `editor` and `markdown`). `position` is the zero-based creation-order index among the caller’s visible sibling pages, matching v1 `extensions.position`. A blogpost's id is a 404 here |
 | `/atlassian/wiki/api/v2/spaces` | `ids`, `keys` (ignoring case), `type`, `status`, `sort` (validated, ascending `id` order served), `description-format` (`plain` or `view`; without it `description` is `null`), `cursor`, `limit` (default 25, max 250) |
 | `/atlassian/wiki/api/v2/spaces/{id}` | `description-format`: `plain` or `view`, in any case. Without it `description` is `{}`. `icon` is `null`, as `include-icon` is not served |
 | `/atlassian/wiki/api/v2/spaces/{id}/pages` | `depth` (`all` or `root`), `status`, `title`, `body-format` (`storage`, `atlas_doc_format` or `markdown`), `sort` (validated, ascending `id` order served), `cursor`, `limit` (default 25, max 250). Missing or unreadable space returns `404` `Could not find space with id {id}` |

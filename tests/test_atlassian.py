@@ -3927,6 +3927,7 @@ def test_atlassian_comment_ids_are_numeric_on_the_wire(tmp_path):
             "base64EncodedAri",
             "status",
             "title",
+            "macroRenderedOutput",
             "extensions",
             "_expandable",
             "_links",
@@ -6113,9 +6114,8 @@ def test_confluence_content_expands_exactly_what_expand_names(tmp_path):
             "ancestors",
             "draftVersion",
         ]
-        # (`expand`, the properties served after `title`, the names left under `_expandable`), less
-        # the members this server does not serve on a content read (`macroRenderedOutput` and
-        # `extensions`).
+        # (`expand`, the expanded properties served after `title`, the names left under
+        # `_expandable`). The two always-present properties are included in the assertion below.
         expansions = [
             (
                 "container",
@@ -6342,7 +6342,19 @@ def test_confluence_content_expands_exactly_what_expand_names(tmp_path):
         ]
         first = ["id", "type", "ari", "base64EncodedAri", "status", "title"]
         assert [(list(j), list(j["_expandable"])) for j in reads] == [
-            ([*first, *members, "_expandable", "_links"], names)
+            (
+                [
+                    *first,
+                    *(m for m in members if m not in ("body", "metadata", "restrictions")),
+                    "macroRenderedOutput",
+                    *(m for m in members if m in ("body", "metadata")),
+                    "extensions",
+                    *(m for m in members if m == "restrictions"),
+                    "_expandable",
+                    "_links",
+                ],
+                names,
+            )
             for _expand, members, names in expansions
         ]
         # What `childTypes`, `operations` and `restrictions` hold: the page has a child page and
@@ -6564,12 +6576,24 @@ def test_confluence_content_expands_exactly_what_expand_names(tmp_path):
                 f"{prefix}:content/{content['id']}"
             )
         last = ["_expandable", "_links"]
+        page_fields = ["macroRenderedOutput", "extensions"]
         searched = ["childTypes", "macroRenderedOutput", "restrictions"]
         aris = ["ari", "base64EncodedAri"]
         assert [list(bare), list(spaced), list(paged_row), list(hit)] == [
-            ["id", "type", *aris, "status", "title", "space", "history", "version", *last],
-            ["id", "type", *aris, "status", "title", "space", "version", *last],
-            ["id", "type", *aris, "status", "title", *last],
+            [
+                "id",
+                "type",
+                *aris,
+                "status",
+                "title",
+                "space",
+                "history",
+                "version",
+                *page_fields,
+                *last,
+            ],
+            ["id", "type", *aris, "status", "title", "space", "version", *page_fields, *last],
+            ["id", "type", *aris, "status", "title", *page_fields, *last],
             ["id", "type", "status", "title", *searched, *last],
         ]
         assert hit["childTypes"] == hit["macroRenderedOutput"] == hit["restrictions"] == {}
@@ -6715,6 +6739,89 @@ def _page_tree():
     ]
 
 
+def test_confluence_content_extensions_and_v2_position(tmp_path):
+    """Page reads share the creation-order sibling position; comment rows carry resolution."""
+    root = {
+        "source_type": "confluence",
+        "doc_id": "parent",
+        "space": "eng",
+        "title": "parent",
+        "content": "body",
+        "author_email": "ava@acme.com",
+        "visibility": "public",
+        "created": "2026-10-01T09:00:00Z",
+        "comments": [
+            {
+                "content": "comment",
+                "author_email": "ava@acme.com",
+                "created_ts": "2026-10-02T09:00:00Z",
+            }
+        ],
+    }
+    earlier, later = sorted(
+        ("one", "two"), key=lambda doc: served_id("confluence", doc), reverse=True
+    )
+    records = [
+        root,
+        {
+            **root,
+            "doc_id": later,
+            "title": "later",
+            "parent": "parent",
+            "comments": [],
+            "created": "2026-10-03T09:00:00Z",
+        },
+        {
+            **root,
+            "doc_id": earlier,
+            "title": "earlier",
+            "parent": "parent",
+            "author_email": "bob@acme.com",
+            "visibility": "private",
+            "comments": [],
+            "created": "2026-10-02T09:00:00Z",
+        },
+    ]
+    settings = tiny_corpus(tmp_path, records)
+    with client_for(settings, reload=True) as c:
+        h = {"Authorization": f"Bearer {settings.admin_token}"}
+        api = "/atlassian/wiki/rest/api/content"
+        pid = served_id("confluence", "parent")
+        listed = c.get(f"{api}/{pid}/child/page", headers=h).json()["results"]
+        assert [row["title"] for row in listed] == ["earlier", "later"]
+        all_rows = c.get(api, headers=h, params={"type": "page"}).json()["results"]
+        by_id = {row["id"]: row for row in all_rows}
+        got = []
+        for n, row in enumerate(listed):
+            cid = row["id"]
+            direct = c.get(f"{api}/{cid}", headers=h, params={"expand": "body.storage"}).json()
+            v2 = c.get(f"/atlassian/wiki/api/v2/pages/{cid}", headers=h).json()
+            got.append(
+                (
+                    row["macroRenderedOutput"],
+                    row["extensions"],
+                    direct["extensions"],
+                    by_id[cid]["extensions"],
+                    v2["position"],
+                    n,
+                )
+            )
+        assert got == [
+            ({}, {"position": n}, {"position": n}, {"position": n}, n, n) for n in range(2)
+        ]
+        comment = c.get(f"{api}/{pid}/child/comment", headers=h).json()["results"][0]
+        assert comment["macroRenderedOutput"] == {}
+        assert comment["extensions"] == {"location": "footer", "_expandable": {"resolution": ""}}
+        tokens = yaml.safe_load(settings.tokens_path.read_text(encoding="utf-8"))
+        ava = {"Authorization": f"Bearer {tok(tokens, 'ava@acme.com')}"}
+        visible = c.get(f"{api}/{pid}/child/page", headers=ava).json()["results"]
+        (only,) = visible
+        assert only["title"] == "later" and only["extensions"] == {"position": 0}
+        assert (
+            c.get(f"/atlassian/wiki/api/v2/pages/{only['id']}", headers=ava).json()["position"] == 0
+        )
+
+
 def test_confluence_children_page_and_descendants_page_list_the_pages_below(tmp_path):
     """`children` and `descendants` serve their member, and `children.page` and `descendants.page`
     add a `page` listing to it, each result the row `child/page` serves (see `_confluence_page`)."""
@@ -6797,7 +6904,7 @@ def test_confluence_children_page_and_descendants_page_list_the_pages_below(tmp_
             )
         assert got == [
             (
-                served,
+                [*served, "macroRenderedOutput", "extensions"],
                 members,
                 pages,
                 sorted(k for k in ("children", "descendants") if k not in served),
@@ -7099,7 +7206,14 @@ def test_confluence_children_and_descendants_list_attachments_and_comments(tmp_p
             expected.append(
                 (
                     expand,
-                    [*members, "extensions", "_expandable", "_links"],
+                    [
+                        *(m for m in members if m != "body"),
+                        "macroRenderedOutput",
+                        *(m for m in members if m == "body"),
+                        "extensions",
+                        "_expandable",
+                        "_links",
+                    ],
                     {name: link for name, link in links.items() if name not in members},
                 )
             )
@@ -23430,7 +23544,7 @@ def test_confluence_v2_pages_and_spaces_get_head_and_refusals(tmp_path):
         assert page["version"]["number"] == 3 and page["version"]["message"] == "Updated"
         assert page["version"]["minorEdit"] is True and page["version"]["ncsStepVersion"] is None
         assert page["_links"]["base"].endswith("/wiki")
-        assert page["position"] is None and page["lastOwnerId"] is None
+        assert page["position"] == 0 and page["lastOwnerId"] is None
         assert "deprecation" not in r_page.headers and "warning" not in r_page.headers
         assert r_page.headers["link"] == '<http://testserver/wiki>; rel="base"'
         assert r_page.headers["x-confluence-request-time"] and r_page.headers["atl-request-id"]
